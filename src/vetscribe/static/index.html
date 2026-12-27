@@ -1,0 +1,456 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>VetScribe Local — Handwritten Notes to Searchable PDF &amp; 38 CFR Audit</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">VS</div>
+        <div>
+          <h1>VetScribe <span class="badge-local" id="localBadge">Checking…</span></h1>
+          <p class="subtitle">Handwritten notes → verifiable searchable PDF · Offline 38 CFR Part 4 evidence mapper</p>
+        </div>
+      </div>
+      <div class="status-pills" id="statusBar" aria-live="polite">
+        <span class="pill" id="llmPill">Checking local LLM…</span>
+        <span class="pill" id="ocrPill">Checking OCR…</span>
+        <button type="button" class="btn btn-secondary btn-sm" id="toggleSettingsBtn">Local LLM Setup</button>
+      </div>
+    </header>
+
+    <div class="disclaimer">
+      <strong>Self-Help &amp; VSO Prep Notice (38 CFR § 14.629):</strong> Vault data is stored locally outside git. When connecting to a local LLM on your LAN/WSL2 bridge (RFC-1918), both page images and transcript text travel over your private network (plain <code>http://</code> is unencrypted; loopback stays solely on this machine). Not legal advice, medical advice, or accredited representation — bring verified PDFs &amp; packets to an accredited VSO (DAV, VFW, American Legion, county VSO).
+    </div>
+
+    <section class="settings-drawer hidden" id="settingsDrawer" aria-label="Local LLM endpoint settings">
+      <div class="settings-grid">
+        <label>
+          <span>Local Endpoint (loopback / RFC-1918 LAN only)</span>
+          <input type="text" id="cfgBaseUrl" placeholder="http://127.0.0.1:11434/v1" />
+        </label>
+        <label>
+          <span>Vision Model (handwriting)</span>
+          <input type="text" id="cfgVisionModel" placeholder="qwen2.5vl:7b" />
+        </label>
+        <label>
+          <span>Reasoning Model (synthesis)</span>
+          <input type="text" id="cfgReasoningModel" placeholder="qwen3:8b" />
+        </label>
+        <div class="settings-actions">
+          <button type="button" class="btn btn-primary" id="saveConfigBtn">Save &amp; Probe</button>
+          <span class="muted" id="cfgStatus"></span>
+        </div>
+      </div>
+      <p class="hint-line">
+        <strong>Local GPU tip (Windows / Linux Ollama):</strong> run <code>ollama pull qwen2.5vl:7b</code> and <code>ollama pull qwen3:8b</code>, then point above at <code>http://127.0.0.1:11434/v1</code> (or <code>http://&lt;wsl-host-ip&gt;:11434/v1</code> from WSL2). Public URLs are blocked.
+      </p>
+    </section>
+
+    <nav class="tabs" role="tablist" aria-label="VetScribe workspace">
+      <button type="button" role="tab" class="tab active" data-tab="vault" aria-selected="true">1. Vault &amp; Scan</button>
+      <button type="button" role="tab" class="tab" data-tab="verify" aria-selected="false">2. Verify &amp; PDF</button>
+      <button type="button" role="tab" class="tab" data-tab="math" aria-selected="false">3. VA Math Calculator</button>
+      <button type="button" role="tab" class="tab" data-tab="audit" aria-selected="false">4. 38 CFR Audit &amp; VSO Packet</button>
+      <button type="button" role="tab" class="tab" data-tab="planner" aria-selected="false">5. Claim &amp; Appointments</button>
+    </nav>
+
+    <main class="main-wrap">
+      <!-- TAB 1: VAULT & SCAN -->
+      <section class="panel active" id="panel-vault" role="tabpanel">
+        <div class="grid-two">
+          <div class="card">
+            <h2>Upload Handwritten Note or Scan</h2>
+            <p class="muted">Accepted: PDF (up to 100 pages), PNG, JPG, WebP, TIFF, BMP (max 50 MB). Original scan is always preserved intact.</p>
+            <form id="uploadForm" class="stack">
+              <label>
+                <span>Document Title</span>
+                <input type="text" id="uploadTitle" placeholder="e.g., Symptom Journal — Dec 2026" maxlength="120" />
+              </label>
+              <label>
+                <span>Record Type</span>
+                <select id="uploadType">
+                  <option value="notes">Handwritten Symptom Notes / Journal</option>
+                  <option value="decision">Prior VA Rating Decision</option>
+                  <option value="cp_exam">C&amp;P Exam / DBQ</option>
+                  <option value="buddy_statement">Buddy / Lay Statement</option>
+                  <option value="medical">Service / Private Medical Record</option>
+                  <option value="blue_button">VA My HealtheVet Blue Button PDF</option>
+                </select>
+              </label>
+              <label>
+                <span>OCR Engine</span>
+                <select id="uploadEngine">
+                  <option value="auto">Auto (Local Vision LLM if running, else Tesseract)</option>
+                  <option value="vlm">Force Local Vision LLM (Qwen2.5-VL / olmOCR)</option>
+                  <option value="tesseract">Tesseract Local OCR (offline CPU fallback)</option>
+                </select>
+              </label>
+              <label>
+                <span>Select Scan or PDF</span>
+                <input type="file" id="uploadFile" accept=".pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp" required />
+              </label>
+              <div class="row-gap">
+                <button type="submit" class="btn btn-primary" id="uploadBtn">Ingest &amp; Transcribe</button>
+                <span class="muted" id="uploadStatus"></span>
+              </div>
+            </form>
+            <p class="hint-line" id="vaultPathHint">Vault path: loading…</p>
+          </div>
+
+          <div class="card">
+            <h2>Local Vault Documents</h2>
+            <div id="docList" class="stack-sm"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: VERIFY & PDF -->
+      <section class="panel" id="panel-verify" role="tabpanel">
+        <div class="card verify-toolbar">
+          <div class="row-gap">
+            <strong id="activeDocTitle">Select a document in Vault &amp; Scan</strong>
+            <span class="pill" id="verifyProgress">0 / 0 verified</span>
+          </div>
+          <div class="row-gap">
+            <button type="button" class="btn btn-secondary btn-sm" id="prevPageBtn" disabled>← Prev Page</button>
+            <span id="pageIndicator" class="muted">Page —</span>
+            <button type="button" class="btn btn-secondary btn-sm" id="nextPageBtn" disabled>Next Page →</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="rerunOcrBtn" disabled>Re-run OCR</button>
+            <a class="btn btn-primary btn-sm disabled-link" id="downloadSearchablePdf" href="#">Download Searchable PDF</a>
+          </div>
+        </div>
+
+        <div class="verify-split">
+          <div class="card scan-pane">
+            <div class="pane-head">
+              <h3>Original Handwritten Scan</h3>
+              <button type="button" class="btn btn-secondary btn-sm" id="zoomToggleBtn">Toggle Zoom</button>
+            </div>
+            <div class="scan-frame" id="scanFrame">
+              <img id="scanImage" alt="Original uploaded handwritten page" class="hidden" />
+              <p class="muted" id="scanEmpty">No page selected yet.</p>
+            </div>
+          </div>
+
+          <div class="card editor-pane">
+            <div class="pane-head">
+              <h3>Editable Verbatim Transcript</h3>
+              <span class="pill" id="pageEngineBadge">—</span>
+            </div>
+            <div id="uncertainBox" class="uncertain-box hidden"></div>
+            <textarea id="transcriptEditor" rows="16" placeholder="Select a page to verify or edit its transcription…" disabled></textarea>
+            <p class="muted" id="ocrNotesLine"></p>
+            <div class="row-between">
+              <label class="checkbox-row">
+                <input type="checkbox" id="verifiedCheckbox" disabled />
+                <span>I checked this page against the original scan</span>
+              </label>
+              <div class="row-gap">
+                <span class="muted" id="savePageStatus"></span>
+                <button type="button" class="btn btn-primary" id="savePageBtn" disabled>Save Transcript</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: VA MATH CALCULATOR -->
+      <section class="panel" id="panel-math" role="tabpanel">
+        <div class="grid-two">
+          <div class="card">
+            <h2>Add Service-Connected Rating</h2>
+            <form id="condForm" class="stack">
+              <label>
+                <span>Condition Name</span>
+                <input type="text" id="condName" placeholder="e.g., PTSD, Left Knee Strain, Migraines" required maxlength="120" />
+              </label>
+              <div class="row-two">
+                <label>
+                  <span>DC Code (optional)</span>
+                  <input type="text" id="condDc" placeholder="9411" maxlength="16" />
+                </label>
+                <label>
+                  <span>Rating %</span>
+                  <select id="condPct">
+                    <option value="0">0%</option>
+                    <option value="10" selected>10%</option>
+                    <option value="20">20%</option>
+                    <option value="30">30%</option>
+                    <option value="40">40%</option>
+                    <option value="50">50%</option>
+                    <option value="60">60%</option>
+                    <option value="70">70%</option>
+                    <option value="80">80%</option>
+                    <option value="90">90%</option>
+                    <option value="100">100%</option>
+                  </select>
+                </label>
+              </div>
+              <label>
+                <span>Extremity (for 38 CFR § 4.26 Bilateral Factor)</span>
+                <select id="condExtremity">
+                  <option value="none">None / Spine / Mental / Systemic</option>
+                  <option value="upper_left">Upper Left (Arm / Shoulder / Hand)</option>
+                  <option value="upper_right">Upper Right (Arm / Shoulder / Hand)</option>
+                  <option value="lower_left">Lower Left (Leg / Knee / Ankle / Sciatica)</option>
+                  <option value="lower_right">Lower Right (Leg / Knee / Ankle / Sciatica)</option>
+                </select>
+              </label>
+              <label class="checkbox-row">
+                <input type="checkbox" id="condSc" checked />
+                <span>Service-connected</span>
+              </label>
+              <button type="submit" class="btn btn-primary">Add Condition</button>
+            </form>
+            <hr class="sep" />
+            <h3>Your Saved Conditions</h3>
+            <div id="condList" class="stack-sm"></div>
+          </div>
+
+          <div class="card">
+            <h2>Deterministic Rating Summary (§ 4.25 / § 4.26)</h2>
+            <div class="hero-metric">
+              <div class="hero-number" id="finalRatingDisplay">0%</div>
+              <div>
+                <div class="muted" id="rawCombinedDisplay">Raw combined: 0%</div>
+                <div class="muted" id="nextBracketDisplay">—</div>
+              </div>
+            </div>
+            <div id="mathNotes" class="stack-sm"></div>
+            <div class="screen-grid">
+              <div class="screen-card">
+                <strong>TDIU (§ 4.16(a)) Screen</strong>
+                <p id="tdiuText" class="muted">—</p>
+              </div>
+              <div class="screen-card">
+                <strong>SMC-S (§ 3.350(i)) Screen</strong>
+                <p id="smcText" class="muted">—</p>
+              </div>
+            </div>
+            <h3>Step-by-Step VA Math Trace</h3>
+            <ol id="mathSteps" class="steps-list"></ol>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: 38 CFR AUDIT & VSO PACKET -->
+      <section class="panel" id="panel-audit" role="tabpanel">
+        <div class="card">
+          <div class="row-between wrap-gap">
+            <div>
+              <h2>38 CFR Part 4 Evidence Audit &amp; VSO Prep Packet</h2>
+              <p class="muted">Always runs deterministic offline quote matching + exact VA math. Optionally enriches with your local reasoning LLM and verifies every quoted string.</p>
+            </div>
+            <div class="row-gap wrap-gap">
+              <label class="checkbox-row">
+                <input type="checkbox" id="auditVerifiedOnly" />
+                <span>Verified pages only</span>
+              </label>
+              <label class="checkbox-row">
+                <input type="checkbox" id="auditUseLlm" checked />
+                <span>Include local LLM synthesis</span>
+              </label>
+              <button type="button" class="btn btn-primary" id="runAuditBtn">Run Audit</button>
+              <a class="btn btn-secondary disabled-link" id="downloadPacketPdf" href="#">Download Packet PDF</a>
+              <a class="btn btn-secondary disabled-link" id="downloadPacketMd" href="#">Download Markdown</a>
+            </div>
+          </div>
+          <p class="muted" id="auditStatus"></p>
+        </div>
+
+        <div id="auditResults" class="stack"></div>
+
+        <div class="card">
+          <h2>Offline 38 CFR Part 4 Quick Reference</h2>
+          <p class="muted">Common conditions for quick lookup (verify current text on eCFR with your accredited VSO).</p>
+          <div id="cfrCatalogList" class="stack-sm"></div>
+        </div>
+      </section>
+
+      <!-- TAB 5: CLAIM & APPOINTMENTS PLANNER -->
+      <section class="panel" id="panel-planner" role="tabpanel">
+        <div class="card">
+          <div class="row-between wrap-gap">
+            <div>
+              <h2>Intent to File (VA Form 21-0966) &amp; Visit Exports</h2>
+              <p class="muted">Tracks your 1-year effective-date lock, preferred clinic, and generates printable VA visit &amp; 21-4138 drafts.</p>
+            </div>
+            <div class="row-gap wrap-gap">
+              <span class="pill warn" id="itfCountdownPill">ITF not recorded</span>
+              <a class="btn btn-secondary btn-sm" id="downloadVisitSheetBtn" href="/api/planner/visit-sheet.md">Download Visit Cheat Sheet (.md)</a>
+              <a class="btn btn-secondary btn-sm" id="downloadLayStatementBtn" href="/api/planner/lay-statement.md">Download 21-4138 Draft (.md)</a>
+            </div>
+          </div>
+          <form id="plannerMetaForm" class="meta-grid">
+            <label>
+              <span>ITF Filed Date (21-0966)</span>
+              <input type="date" id="metaItfDate" />
+            </label>
+            <label>
+              <span>Preferred VA Clinic / Phones</span>
+              <input type="text" id="metaPreferredClinic" maxlength="200" placeholder="Example VA Clinic (City, ST)" />
+            </label>
+            <label>
+              <span>Vault Notes (included in Visit Sheet export)</span>
+              <input type="text" id="metaNotes" maxlength="2000" placeholder="Optional notes…" />
+            </label>
+            <div class="row-gap">
+              <button type="submit" class="btn btn-primary btn-sm">Save ITF &amp; Clinic</button>
+              <span class="muted" id="metaStatus"></span>
+            </div>
+          </form>
+          <p class="hint-line" id="blueButtonHint">VA Blue Button PDFs ingested in Vault: 0 (select Record Type “VA My HealtheVet Blue Button PDF” in Tab 1).</p>
+        </div>
+
+        <div class="card">
+          <h2>Appointments &amp; Consult Pipeline (MISSION Act 20/28-Day Tracker)</h2>
+          <p class="muted">Calendar <code>.ics</code> downloads use a generic title (<em>VA Appointment</em>) and omit care type and visit notes by default (clinic name and scheduling phone are included so you know where to go).</p>
+          <form id="apptForm" class="planner-form">
+            <label>
+              <span>Title / Consult</span>
+              <input type="text" id="apptTitle" required maxlength="160" placeholder="e.g., VA Primary Care (PACT) Intake" />
+            </label>
+            <label>
+              <span>Clinic / Location</span>
+              <input type="text" id="apptClinic" maxlength="160" placeholder="Local VA Clinic" />
+            </label>
+            <label>
+              <span>Care Type</span>
+              <select id="apptCareType">
+                <option value="primary">Primary Care (20d)</option>
+                <option value="mental_health">Mental Health (20d)</option>
+                <option value="specialty">Specialty Care (28d)</option>
+                <option value="imaging">Imaging / MRI (28d)</option>
+                <option value="cp_exam">C&amp;P Exam</option>
+                <option value="other">Other</option>
+              </select>
+            </label>
+            <label>
+              <span>Status</span>
+              <select id="apptStatus">
+                <option value="not_booked">Not Booked</option>
+                <option value="requested">Requested</option>
+                <option value="scheduled">Scheduled</option>
+                <option value="completed">Completed</option>
+                <option value="blue_button_imported">Blue Button Imported</option>
+              </select>
+            </label>
+            <label>
+              <span>Requested Date</span>
+              <input type="date" id="apptRequestedDate" />
+            </label>
+            <label>
+              <span>Scheduled Date &amp; Time</span>
+              <input type="datetime-local" id="apptScheduledAt" />
+            </label>
+            <label>
+              <span>Scheduling Phone</span>
+              <input type="text" id="apptPhone" maxlength="40" placeholder="215-823-5800" />
+            </label>
+            <label class="span-2">
+              <span>Visit Notes (included in Visit Sheet; omitted from .ics)</span>
+              <input type="text" id="apptNotes" maxlength="2000" placeholder="Key questions, records to cite, flare-ups…" />
+            </label>
+            <div class="row-gap align-end">
+              <button type="submit" class="btn btn-primary btn-sm">Add Appointment</button>
+            </div>
+          </form>
+          <hr class="sep" />
+          <div id="apptList" class="stack-sm"></div>
+        </div>
+
+        <div class="grid-two">
+          <div class="card">
+            <h2>Condition Evidence Matrix</h2>
+            <p class="muted">Click any evidence badge on a row to toggle its status.</p>
+            <form id="evForm" class="stack">
+              <div class="row-two">
+                <label>
+                  <span>Condition</span>
+                  <input type="text" id="evCondition" required maxlength="120" placeholder="e.g., Lumbar Spine Increase" />
+                </label>
+                <label>
+                  <span>DC Code (optional)</span>
+                  <input type="text" id="evDc" maxlength="16" placeholder="5242" />
+                </label>
+              </div>
+              <div class="row-two">
+                <label>
+                  <span>Claim Type</span>
+                  <select id="evClaimType">
+                    <option value="increase">Increase (Already SC)</option>
+                    <option value="direct">Direct Service Connection</option>
+                    <option value="secondary">Secondary Service Connection</option>
+                    <option value="presumptive">Presumptive (PACT/GW)</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Target Rating %</span>
+                  <select id="evTargetPct">
+                    <option value="0">0%</option>
+                    <option value="10">10%</option>
+                    <option value="20" selected>20%</option>
+                    <option value="30">30%</option>
+                    <option value="40">40%</option>
+                    <option value="50">50%</option>
+                    <option value="60">60%</option>
+                    <option value="70">70%</option>
+                    <option value="80">80%</option>
+                    <option value="90">90%</option>
+                    <option value="100">100%</option>
+                  </select>
+                </label>
+              </div>
+              <label>
+                <span>Notes</span>
+                <input type="text" id="evNotes" maxlength="2000" placeholder="Source page, hook, or next step…" />
+              </label>
+              <button type="submit" class="btn btn-primary btn-sm">Add Condition to Matrix</button>
+            </form>
+            <hr class="sep" />
+            <div id="evList" class="stack-sm"></div>
+          </div>
+
+          <div class="card">
+            <h2>Symptom &amp; Flare-Up Diary (21-4138 Source)</h2>
+            <p class="muted">Log contemporaneous flare-ups, severity, and functional impact. Export straight into a VA Form 21-4138 draft above.</p>
+            <form id="symForm" class="stack">
+              <div class="row-two">
+                <label>
+                  <span>Date</span>
+                  <input type="date" id="symDate" required />
+                </label>
+                <label>
+                  <span>Severity (1–10)</span>
+                  <input type="number" id="symSeverity" min="1" max="10" value="5" required />
+                </label>
+              </div>
+              <label>
+                <span>Condition</span>
+                <input type="text" id="symCondition" required maxlength="120" placeholder="e.g., Lumbar Spine / Sciatica" />
+              </label>
+              <label>
+                <span>Impact Tags (optional)</span>
+                <input type="text" id="symTags" maxlength="200" placeholder="e.g., missed work, could not bend, poor sleep" />
+              </label>
+              <label>
+                <span>Details</span>
+                <textarea id="symNotes" rows="3" maxlength="2000" placeholder="Duration, triggers, radiating pain, relief needed…"></textarea>
+              </label>
+              <button type="submit" class="btn btn-primary btn-sm">Log Flare-Up / Symptom</button>
+            </form>
+            <hr class="sep" />
+            <div id="symList" class="stack-sm"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script src="/app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vetscribe"
+version = "0.1.0"
+description = "100% local, privacy-first handwriting-to-searchable-PDF & 38 CFR Part 4 evidence mapper for veterans."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.110",
+    "uvicorn>=0.27",
+    "httpx>=0.27",
+    "python-multipart>=0.0.9",
+    "pydantic>=2.6",
+    "PyMuPDF>=1.24",
+    "Pillow>=10.0",
+    "localscribe @ git+https://github.com/rivendale/localscribe.git@596e2a9dfe691eaee25ab48706b78e2d14d488cd",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
