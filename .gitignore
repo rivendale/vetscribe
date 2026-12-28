@@ -2,6 +2,7 @@
 *.pdf
 *.png
 !docs/vetscribe-ui.png
+!docs/social-preview.png
 *.jpg
 *.jpeg
 *.webp

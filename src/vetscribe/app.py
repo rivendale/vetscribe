@@ -881,6 +881,12 @@ def create_app(
             },
         )
 
+    @app.post("/api/demo/seed")
+    def seed_demo_data() -> dict[str, Any]:
+        result = store.seed_demo_data()
+        result["appointment"] = _hydrate_appt(result["appointment"])
+        return result
+
     @app.exception_handler(LocalOnlyViolationError)
     async def handle_local_violation(_req, exc: LocalOnlyViolationError):
         return JSONResponse(status_code=400, content={"detail": str(exc)})

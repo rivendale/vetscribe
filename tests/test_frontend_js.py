@@ -34,3 +34,10 @@ def test_app_js_syntax_and_async_guards() -> None:
     html = (APP_JS.parent / "index.html").read_text(encoding="utf-8")
     assert "Checking…" in html
     assert "100% LOCAL" not in html
+    # Ensure Load Sample Data button & banner exist and app.js has zero innerHTML sinks
+    assert 'id="loadSampleBtn"' in html
+    assert 'id="demoStatusBanner"' in html
+    assert "loadSampleBtn" in src
+    assert "demoStatusBanner" in src
+    code_lines = [ln for ln in src.splitlines() if not ln.lstrip().startswith("//") and not ln.lstrip().startswith("/*")]
+    assert not any(".innerHTML" in ln for ln in code_lines)

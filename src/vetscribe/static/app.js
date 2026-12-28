@@ -111,6 +111,25 @@
     showAuditStaleBanner(true);
   }
 
+  function showDemoBanner(message, variant = 'ok') {
+    const banner = document.getElementById('demoStatusBanner');
+    if (!banner) return;
+    clearNode(banner);
+    banner.className = variant === 'ok' ? 'demo-banner' : `demo-banner ${variant}`;
+    banner.appendChild(el('span', { text: message }));
+    banner.appendChild(
+      el('button', {
+        type: 'button',
+        className: 'btn btn-secondary btn-sm',
+        text: 'Dismiss',
+        onclick: () => {
+          clearNode(banner);
+          banner.className = 'demo-banner hidden';
+        },
+      })
+    );
+  }
+
   function switchTab(name) {
     document.querySelectorAll('.tab').forEach((btn) => {
       const active = btn.dataset.tab === name;
@@ -916,6 +935,35 @@
     document.getElementById('toggleSettingsBtn').addEventListener('click', () => {
       document.getElementById('settingsDrawer').classList.toggle('hidden');
     });
+
+    const loadSampleBtn = document.getElementById('loadSampleBtn');
+    if (loadSampleBtn) {
+      loadSampleBtn.addEventListener('click', async () => {
+        loadSampleBtn.disabled = true;
+        try {
+          const res = await api('/api/demo/seed', { method: 'POST' });
+          if (res.created_count > 0) {
+            markAuditStale();
+          }
+          await Promise.all([refreshDocuments(), refreshMath(), refreshPlanner()]);
+          if (res.already_seeded) {
+            showDemoBanner(
+              'Sample data ([SAMPLE]) is already loaded — no duplicate records added.',
+              'warn'
+            );
+          } else {
+            showDemoBanner(
+              'Loaded [SAMPLE] fictional demo data (1 condition in Tab 3; 1 appointment, 1 symptom log, and 1 evidence item in Tab 5).',
+              'ok'
+            );
+          }
+        } catch (err) {
+          showDemoBanner(`Could not load sample data: ${err.message}`, 'error');
+        } finally {
+          loadSampleBtn.disabled = false;
+        }
+      });
+    }
 
     document.getElementById('saveConfigBtn').addEventListener('click', async () => {
       const status = document.getElementById('cfgStatus');

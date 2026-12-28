@@ -8,7 +8,7 @@ import re
 import sqlite3
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -16,6 +16,11 @@ from vetscribe.llm_client import scrub_surrogates
 from vetscribe.security import ensure_vault, safe_vault_path
 
 _UNCERTAIN_RE = re.compile(r"\[(?:UNCERTAIN|ILLEGIBLE)(?::[^\]]*)?\]", re.IGNORECASE)
+
+_DEMO_CONDITION_ID = hashlib.sha256(b"vetscribe:demo:condition:v1").hexdigest()[:16]
+_DEMO_APPT_ID = hashlib.sha256(b"vetscribe:demo:appointment:v1").hexdigest()[:16]
+_DEMO_SYMPTOM_ID = hashlib.sha256(b"vetscribe:demo:symptom:v1").hexdigest()[:16]
+_DEMO_EVIDENCE_ID = hashlib.sha256(b"vetscribe:demo:evidence:v1").hexdigest()[:16]
 
 
 def _utc_now() -> str:
@@ -866,3 +871,132 @@ class VaultStore:
             if deleted:
                 self._checkpoint_after_delete(conn)
             return deleted
+
+    def seed_demo_data(self) -> dict[str, Any]:
+        """Idempotently insert strictly synthetic [SAMPLE] demo records into the vault."""
+        now = _utc_now()
+        today = date.today()
+        created = {
+            "conditions": 0,
+            "appointments": 0,
+            "symptom_logs": 0,
+            "evidence_items": 0,
+        }
+
+        with self._tx() as conn:
+            cond_row = conn.execute(
+                "SELECT * FROM conditions WHERE id = ? OR name LIKE '[SAMPLE]%' ORDER BY created_at ASC LIMIT 1",
+                (_DEMO_CONDITION_ID,),
+            ).fetchone()
+            if cond_row is None:
+                conn.execute(
+                    "INSERT INTO conditions (id, name, dc_code, rating_pct, extremity, service_connected, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        _DEMO_CONDITION_ID,
+                        "[SAMPLE] Left Knee Patellofemoral Strain",
+                        "5260",
+                        10,
+                        "lower_left",
+                        1,
+                        now,
+                    ),
+                )
+                created["conditions"] = 1
+                cond_row = conn.execute("SELECT * FROM conditions WHERE id = ?", (_DEMO_CONDITION_ID,)).fetchone()
+
+            appt_row = conn.execute(
+                "SELECT * FROM appointments WHERE id = ? OR title LIKE '[SAMPLE]%' ORDER BY created_at ASC LIMIT 1",
+                (_DEMO_APPT_ID,),
+            ).fetchone()
+            if appt_row is None:
+                conn.execute(
+                    """
+                    INSERT INTO appointments (id, title, clinic, care_type, status, requested_date, scheduled_at, phone, notes, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        _DEMO_APPT_ID,
+                        "[SAMPLE] Primary Care Follow-Up",
+                        "[SAMPLE] Example VA Outpatient Clinic",
+                        "primary",
+                        "scheduled",
+                        (today - timedelta(days=10)).isoformat(),
+                        (today + timedelta(days=7)).strftime("%Y-%m-%dT09:30"),
+                        "555-0100",
+                        "[SAMPLE] Fictional demo appointment — review symptom diary and range-of-motion notes.",
+                        now,
+                        now,
+                    ),
+                )
+                created["appointments"] = 1
+                appt_row = conn.execute("SELECT * FROM appointments WHERE id = ?", (_DEMO_APPT_ID,)).fetchone()
+
+            sym_row = conn.execute(
+                "SELECT * FROM symptom_logs WHERE id = ? OR condition_name LIKE '[SAMPLE]%' OR notes LIKE '[SAMPLE]%' ORDER BY created_at ASC LIMIT 1",
+                (_DEMO_SYMPTOM_ID,),
+            ).fetchone()
+            if sym_row is None:
+                conn.execute(
+                    """
+                    INSERT INTO symptom_logs (id, entry_date, condition_name, severity, impact_tags, notes, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        _DEMO_SYMPTOM_ID,
+                        (today - timedelta(days=2)).isoformat(),
+                        "[SAMPLE] Left Knee Patellofemoral Strain",
+                        6,
+                        "stairs, prolonged standing",
+                        "[SAMPLE] Fictional flare-up entry for demo purposes (stiffness after climbing stairs).",
+                        now,
+                    ),
+                )
+                created["symptom_logs"] = 1
+                sym_row = conn.execute("SELECT * FROM symptom_logs WHERE id = ?", (_DEMO_SYMPTOM_ID,)).fetchone()
+
+            ev_row = conn.execute(
+                "SELECT * FROM evidence_items WHERE id = ? OR condition_name LIKE '[SAMPLE]%' ORDER BY created_at ASC LIMIT 1",
+                (_DEMO_EVIDENCE_ID,),
+            ).fetchone()
+            if ev_row is None:
+                conn.execute(
+                    """
+                    INSERT INTO evidence_items (
+                        id, condition_name, dc_code, target_pct, claim_type,
+                        has_in_service_hook, has_current_diagnosis, has_objective_test,
+                        needs_nexus, has_nexus, has_lay_statement, notes, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        _DEMO_EVIDENCE_ID,
+                        "[SAMPLE] Left Knee Patellofemoral Strain",
+                        "5260",
+                        20,
+                        "increase",
+                        1,
+                        1,
+                        0,
+                        0,
+                        0,
+                        1,
+                        "[SAMPLE] Fictional checklist item — demonstrates missing objective imaging flag.",
+                        now,
+                        now,
+                    ),
+                )
+                created["evidence_items"] = 1
+                ev_row = conn.execute("SELECT * FROM evidence_items WHERE id = ?", (_DEMO_EVIDENCE_ID,)).fetchone()
+
+        cond_dict = dict(cond_row)
+        cond_dict["service_connected"] = bool(cond_dict["service_connected"])
+        created_count = sum(created.values())
+        return {
+            "seeded": True,
+            "already_seeded": created_count == 0,
+            "created": created,
+            "created_count": created_count,
+            "condition": cond_dict,
+            "appointment": dict(appt_row),
+            "symptom_log": dict(sym_row),
+            "evidence_item": self._hydrate_evidence(ev_row),
+        }
