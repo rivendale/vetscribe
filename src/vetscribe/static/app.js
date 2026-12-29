@@ -940,25 +940,33 @@
     if (loadSampleBtn) {
       loadSampleBtn.addEventListener('click', async () => {
         loadSampleBtn.disabled = true;
+        let seeded = null;
         try {
-          const res = await api('/api/demo/seed', { method: 'POST' });
-          if (res.created_count > 0) {
+          seeded = await api('/api/demo/seed', { method: 'POST' });
+        } catch (err) {
+          showDemoBanner(`Could not load sample data: ${err.message}`, 'error');
+          loadSampleBtn.disabled = false;
+          return;
+        }
+        try {
+          if (seeded.created_count > 0) {
             markAuditStale();
           }
           await Promise.all([refreshDocuments(), refreshMath(), refreshPlanner()]);
-          if (res.already_seeded) {
+          if (seeded.already_seeded) {
             showDemoBanner(
               'Sample data ([SAMPLE]) is already loaded — no duplicate records added.',
               'warn'
             );
           } else {
+            const c = seeded.created || {};
             showDemoBanner(
-              'Loaded [SAMPLE] fictional demo data (1 condition in Tab 3; 1 appointment, 1 symptom log, and 1 evidence item in Tab 5).',
+              `Loaded [SAMPLE] fictional demo data (${c.conditions || 0} condition, ${c.appointments || 0} appointment, ${c.symptom_logs || 0} symptom log, ${c.evidence_items || 0} evidence item).`,
               'ok'
             );
           }
         } catch (err) {
-          showDemoBanner(`Could not load sample data: ${err.message}`, 'error');
+          showDemoBanner(`Sample data saved, but refreshing the view failed: ${err.message}`, 'warn');
         } finally {
           loadSampleBtn.disabled = false;
         }

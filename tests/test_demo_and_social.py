@@ -32,44 +32,44 @@ def test_demo_seed_csrf_idempotency_and_sample_tagging(tmp_path: Path) -> None:
     assert s0["symptom_logs"] == []
     assert s0["evidence_items"] == []
 
-    # First seed inserts exactly 1 fictional [SAMPLE] record per category
+    # First seed inserts exactly 1 fictional [SAMPLE] record per category (counts-only response)
     first = client.post("/api/demo/seed")
     assert first.status_code == 200
     assert first.headers["cache-control"] == "no-store"
     body1 = first.json()
-    assert body1["seeded"] is True
-    assert body1["already_seeded"] is False
-    assert body1["created_count"] == 4
-    assert body1["created"] == {
-        "conditions": 1,
-        "appointments": 1,
-        "symptom_logs": 1,
-        "evidence_items": 1,
+    assert body1 == {
+        "seeded": True,
+        "already_seeded": False,
+        "created_count": 4,
+        "created": {
+            "conditions": 1,
+            "appointments": 1,
+            "symptom_logs": 1,
+            "evidence_items": 1,
+        },
     }
-    assert body1["condition"]["name"].startswith("[SAMPLE]")
-    assert body1["appointment"]["title"].startswith("[SAMPLE]")
-    assert "mission_act" in body1["appointment"]
-    assert body1["symptom_log"]["condition_name"].startswith("[SAMPLE]")
-    assert body1["evidence_item"]["condition_name"].startswith("[SAMPLE]")
 
     # Second seed is strictly idempotent (zero duplicate rows)
     second = client.post("/api/demo/seed")
     assert second.status_code == 200
     body2 = second.json()
-    assert body2["seeded"] is True
-    assert body2["already_seeded"] is True
-    assert body2["created_count"] == 0
-    assert body2["created"] == {
-        "conditions": 0,
-        "appointments": 0,
-        "symptom_logs": 0,
-        "evidence_items": 0,
+    assert body2 == {
+        "seeded": True,
+        "already_seeded": True,
+        "created_count": 0,
+        "created": {
+            "conditions": 0,
+            "appointments": 0,
+            "symptom_logs": 0,
+            "evidence_items": 0,
+        },
     }
 
     conds = client.get("/api/conditions").json()["conditions"]
     summary = client.get("/api/planner/summary").json()
     assert len(conds) == 1 and conds[0]["name"].startswith("[SAMPLE]")
     assert len(summary["appointments"]) == 1 and summary["appointments"][0]["title"].startswith("[SAMPLE]")
+    assert "mission_act" in summary["appointments"][0]
     assert len(summary["symptom_logs"]) == 1 and summary["symptom_logs"][0]["condition_name"].startswith("[SAMPLE]")
     assert len(summary["evidence_items"]) == 1 and summary["evidence_items"][0]["condition_name"].startswith("[SAMPLE]")
 
@@ -85,7 +85,59 @@ def test_demo_seed_csrf_idempotency_and_sample_tagging(tmp_path: Path) -> None:
     assert reseed.json()["created_count"] == 4
 
 
-def test_social_preview_png_dimensions_and_format() -> None:
+def test_demo_seed_refuses_populated_vault_without_mutation(tmp_path: Path) -> None:
+    app = create_app(vault_dir=tmp_path / "populated_vault", llm_url="http://127.0.0.1:1")
+    client = TestClient(app, base_url="http://127.0.0.1")
+
+    # Populate with a real 30% condition and an unrelated appointment whose title starts with "[sample]"
+    add_c = client.post(
+        "/api/conditions",
+        json={
+            "name": "Lumbosacral Strain",
+            "dc_code": "5237",
+            "rating_pct": 30,
+            "extremity": "none",
+            "service_connected": True,
+        },
+    )
+    assert add_c.status_code == 200
+    add_a = client.post(
+        "/api/planner/appointments",
+        json={
+            "title": "[sample] unrelated",
+            "clinic": "Private PT",
+            "care_type": "specialty",
+            "status": "scheduled",
+            "scheduled_at": "2026-12-30T10:00",
+        },
+    )
+    assert add_a.status_code == 200
+
+    before_calc = client.get("/api/rating/calculate").json()
+    assert before_calc["summary"]["final_rating"] == 30
+
+    resp = client.post("/api/demo/seed")
+    assert resp.status_code == 409
+    assert resp.headers["cache-control"] == "no-store"
+
+    after_conds = client.get("/api/rating/calculate").json()
+    assert len(after_conds["conditions"]) == 1
+    assert after_conds["conditions"][0]["name"] == "Lumbosacral Strain"
+    assert after_conds["summary"]["final_rating"] == 30
+
+    summary = client.get("/api/planner/summary").json()
+    assert len(summary["appointments"]) == 1
+    assert summary["appointments"][0]["title"] == "[sample] unrelated"
+    assert summary["symptom_logs"] == []
+    assert summary["evidence_items"] == []
+
+
+def test_social_preview_png_dimensions_format_and_version() -> None:
+    import vetscribe
+
+    assert vetscribe.__version__ == "0.1.1"
+    pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'version = "0.1.1"' in pyproject
     preview = REPO_ROOT / "docs" / "social-preview.png"
     assert preview.is_file(), "docs/social-preview.png must exist"
     with Image.open(preview) as im:

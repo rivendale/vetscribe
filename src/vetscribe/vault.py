@@ -17,6 +17,10 @@ from vetscribe.security import ensure_vault, safe_vault_path
 
 _UNCERTAIN_RE = re.compile(r"\[(?:UNCERTAIN|ILLEGIBLE)(?::[^\]]*)?\]", re.IGNORECASE)
 
+class DemoSeedConflictError(ValueError):
+    """Raised when demo seeding is attempted against a populated vault."""
+
+
 _DEMO_CONDITION_ID = hashlib.sha256(b"vetscribe:demo:condition:v1").hexdigest()[:16]
 _DEMO_APPT_ID = hashlib.sha256(b"vetscribe:demo:appointment:v1").hexdigest()[:16]
 _DEMO_SYMPTOM_ID = hashlib.sha256(b"vetscribe:demo:symptom:v1").hexdigest()[:16]
@@ -873,7 +877,12 @@ class VaultStore:
             return deleted
 
     def seed_demo_data(self) -> dict[str, Any]:
-        """Idempotently insert strictly synthetic [SAMPLE] demo records into the vault."""
+        """Idempotently insert strictly synthetic [SAMPLE] demo records into an empty (or sample-only) vault.
+
+        Refuses with DemoSeedConflictError when any non-sample record exists in the vault so
+        a veteran's real combined rating, bilateral factor, audits, and visit exports are never affected.
+        Uses strictly deterministic IDs (never user-controlled LIKE prefix matching).
+        """
         now = _utc_now()
         today = date.today()
         created = {
@@ -884,11 +893,26 @@ class VaultStore:
         }
 
         with self._tx() as conn:
-            cond_row = conn.execute(
-                "SELECT * FROM conditions WHERE id = ? OR name LIKE '[SAMPLE]%' ORDER BY created_at ASC LIMIT 1",
-                (_DEMO_CONDITION_ID,),
-            ).fetchone()
-            if cond_row is None:
+            non_demo_docs = conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+            non_demo_conds = conn.execute(
+                "SELECT COUNT(*) FROM conditions WHERE id != ?", (_DEMO_CONDITION_ID,)
+            ).fetchone()[0]
+            non_demo_appts = conn.execute(
+                "SELECT COUNT(*) FROM appointments WHERE id != ?", (_DEMO_APPT_ID,)
+            ).fetchone()[0]
+            non_demo_syms = conn.execute(
+                "SELECT COUNT(*) FROM symptom_logs WHERE id != ?", (_DEMO_SYMPTOM_ID,)
+            ).fetchone()[0]
+            non_demo_ev = conn.execute(
+                "SELECT COUNT(*) FROM evidence_items WHERE id != ?", (_DEMO_EVIDENCE_ID,)
+            ).fetchone()[0]
+            if non_demo_docs or non_demo_conds or non_demo_appts or non_demo_syms or non_demo_ev:
+                raise DemoSeedConflictError(
+                    "Sample data can only be loaded into an empty vault (or one containing only sample records). "
+                    "Existing records and rating calculations were left untouched."
+                )
+
+            if conn.execute("SELECT 1 FROM conditions WHERE id = ?", (_DEMO_CONDITION_ID,)).fetchone() is None:
                 conn.execute(
                     "INSERT INTO conditions (id, name, dc_code, rating_pct, extremity, service_connected, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
                     (
@@ -902,13 +926,8 @@ class VaultStore:
                     ),
                 )
                 created["conditions"] = 1
-                cond_row = conn.execute("SELECT * FROM conditions WHERE id = ?", (_DEMO_CONDITION_ID,)).fetchone()
 
-            appt_row = conn.execute(
-                "SELECT * FROM appointments WHERE id = ? OR title LIKE '[SAMPLE]%' ORDER BY created_at ASC LIMIT 1",
-                (_DEMO_APPT_ID,),
-            ).fetchone()
-            if appt_row is None:
+            if conn.execute("SELECT 1 FROM appointments WHERE id = ?", (_DEMO_APPT_ID,)).fetchone() is None:
                 conn.execute(
                     """
                     INSERT INTO appointments (id, title, clinic, care_type, status, requested_date, scheduled_at, phone, notes, created_at, updated_at)
@@ -929,13 +948,8 @@ class VaultStore:
                     ),
                 )
                 created["appointments"] = 1
-                appt_row = conn.execute("SELECT * FROM appointments WHERE id = ?", (_DEMO_APPT_ID,)).fetchone()
 
-            sym_row = conn.execute(
-                "SELECT * FROM symptom_logs WHERE id = ? OR condition_name LIKE '[SAMPLE]%' OR notes LIKE '[SAMPLE]%' ORDER BY created_at ASC LIMIT 1",
-                (_DEMO_SYMPTOM_ID,),
-            ).fetchone()
-            if sym_row is None:
+            if conn.execute("SELECT 1 FROM symptom_logs WHERE id = ?", (_DEMO_SYMPTOM_ID,)).fetchone() is None:
                 conn.execute(
                     """
                     INSERT INTO symptom_logs (id, entry_date, condition_name, severity, impact_tags, notes, created_at)
@@ -952,13 +966,8 @@ class VaultStore:
                     ),
                 )
                 created["symptom_logs"] = 1
-                sym_row = conn.execute("SELECT * FROM symptom_logs WHERE id = ?", (_DEMO_SYMPTOM_ID,)).fetchone()
 
-            ev_row = conn.execute(
-                "SELECT * FROM evidence_items WHERE id = ? OR condition_name LIKE '[SAMPLE]%' ORDER BY created_at ASC LIMIT 1",
-                (_DEMO_EVIDENCE_ID,),
-            ).fetchone()
-            if ev_row is None:
+            if conn.execute("SELECT 1 FROM evidence_items WHERE id = ?", (_DEMO_EVIDENCE_ID,)).fetchone() is None:
                 conn.execute(
                     """
                     INSERT INTO evidence_items (
@@ -985,18 +994,11 @@ class VaultStore:
                     ),
                 )
                 created["evidence_items"] = 1
-                ev_row = conn.execute("SELECT * FROM evidence_items WHERE id = ?", (_DEMO_EVIDENCE_ID,)).fetchone()
 
-        cond_dict = dict(cond_row)
-        cond_dict["service_connected"] = bool(cond_dict["service_connected"])
         created_count = sum(created.values())
         return {
             "seeded": True,
             "already_seeded": created_count == 0,
             "created": created,
             "created_count": created_count,
-            "condition": cond_dict,
-            "appointment": dict(appt_row),
-            "symptom_log": dict(sym_row),
-            "evidence_item": self._hydrate_evidence(ev_row),
         }
