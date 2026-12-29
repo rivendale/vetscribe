@@ -53,7 +53,7 @@ from vetscribe.security import (
     safe_vault_path,
     validate_local_endpoint,
 )
-from vetscribe.vault import VaultStore
+from vetscribe.vault import DemoSeedConflictError, VaultStore
 
 STATIC_DIR = Path(__file__).parent / "static"
 _ID_RE = re.compile(r"^[a-f0-9]{16}$")
@@ -880,6 +880,13 @@ def create_app(
                 "Cache-Control": "no-store",
             },
         )
+
+    @app.post("/api/demo/seed")
+    def seed_demo_data() -> dict[str, Any]:
+        try:
+            return store.seed_demo_data()
+        except DemoSeedConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.exception_handler(LocalOnlyViolationError)
     async def handle_local_violation(_req, exc: LocalOnlyViolationError):

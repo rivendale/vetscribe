@@ -111,6 +111,25 @@
     showAuditStaleBanner(true);
   }
 
+  function showDemoBanner(message, variant = 'ok') {
+    const banner = document.getElementById('demoStatusBanner');
+    if (!banner) return;
+    clearNode(banner);
+    banner.className = variant === 'ok' ? 'demo-banner' : `demo-banner ${variant}`;
+    banner.appendChild(el('span', { text: message }));
+    banner.appendChild(
+      el('button', {
+        type: 'button',
+        className: 'btn btn-secondary btn-sm',
+        text: 'Dismiss',
+        onclick: () => {
+          clearNode(banner);
+          banner.className = 'demo-banner hidden';
+        },
+      })
+    );
+  }
+
   function switchTab(name) {
     document.querySelectorAll('.tab').forEach((btn) => {
       const active = btn.dataset.tab === name;
@@ -916,6 +935,43 @@
     document.getElementById('toggleSettingsBtn').addEventListener('click', () => {
       document.getElementById('settingsDrawer').classList.toggle('hidden');
     });
+
+    const loadSampleBtn = document.getElementById('loadSampleBtn');
+    if (loadSampleBtn) {
+      loadSampleBtn.addEventListener('click', async () => {
+        loadSampleBtn.disabled = true;
+        let seeded = null;
+        try {
+          seeded = await api('/api/demo/seed', { method: 'POST' });
+        } catch (err) {
+          showDemoBanner(`Could not load sample data: ${err.message}`, 'error');
+          loadSampleBtn.disabled = false;
+          return;
+        }
+        try {
+          if (seeded.created_count > 0) {
+            markAuditStale();
+          }
+          await Promise.all([refreshDocuments(), refreshMath(), refreshPlanner()]);
+          if (seeded.already_seeded) {
+            showDemoBanner(
+              'Sample data ([SAMPLE]) is already loaded — no duplicate records added.',
+              'warn'
+            );
+          } else {
+            const c = seeded.created || {};
+            showDemoBanner(
+              `Loaded [SAMPLE] fictional demo data (${c.conditions || 0} condition, ${c.appointments || 0} appointment, ${c.symptom_logs || 0} symptom log, ${c.evidence_items || 0} evidence item).`,
+              'ok'
+            );
+          }
+        } catch (err) {
+          showDemoBanner(`Sample data saved, but refreshing the view failed: ${err.message}`, 'warn');
+        } finally {
+          loadSampleBtn.disabled = false;
+        }
+      });
+    }
 
     document.getElementById('saveConfigBtn').addEventListener('click', async () => {
       const status = document.getElementById('cfgStatus');

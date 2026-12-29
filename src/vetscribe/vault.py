@@ -8,7 +8,7 @@ import re
 import sqlite3
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -16,6 +16,16 @@ from vetscribe.llm_client import scrub_surrogates
 from vetscribe.security import ensure_vault, safe_vault_path
 
 _UNCERTAIN_RE = re.compile(r"\[(?:UNCERTAIN|ILLEGIBLE)(?::[^\]]*)?\]", re.IGNORECASE)
+
+
+class DemoSeedConflictError(ValueError):
+    """Raised when demo seeding is attempted against a populated vault."""
+
+
+_DEMO_CONDITION_ID = hashlib.sha256(b"vetscribe:demo:condition:v1").hexdigest()[:16]
+_DEMO_APPT_ID = hashlib.sha256(b"vetscribe:demo:appointment:v1").hexdigest()[:16]
+_DEMO_SYMPTOM_ID = hashlib.sha256(b"vetscribe:demo:symptom:v1").hexdigest()[:16]
+_DEMO_EVIDENCE_ID = hashlib.sha256(b"vetscribe:demo:evidence:v1").hexdigest()[:16]
 
 
 def _utc_now() -> str:
@@ -866,3 +876,209 @@ class VaultStore:
             if deleted:
                 self._checkpoint_after_delete(conn)
             return deleted
+
+    def seed_demo_data(self) -> dict[str, Any]:
+        """Idempotently insert strictly synthetic [SAMPLE] demo records into an empty (or unmodified sample-only) vault.
+
+        Refuses with DemoSeedConflictError (-> HTTP 409) when any non-sample record, nonempty claim_meta,
+        or modified sample row exists in the vault. Uses strictly deterministic IDs (no prefix matching).
+        """
+        now = _utc_now()
+        today = datetime.fromisoformat(now).date()
+        created = {
+            "conditions": 0,
+            "appointments": 0,
+            "symptom_logs": 0,
+            "evidence_items": 0,
+        }
+
+        demo_cond = (
+            "[SAMPLE] Left Knee Patellofemoral Strain",
+            "5260",
+            10,
+            "lower_left",
+            1,
+        )
+        demo_appt = (
+            "[SAMPLE] Primary Care Follow-Up",
+            "[SAMPLE] Example VA Outpatient Clinic",
+            "primary",
+            "scheduled",
+            "555-0100",
+            "[SAMPLE] Fictional demo appointment — review symptom diary and range-of-motion notes.",
+        )
+        demo_sym = (
+            "[SAMPLE] Left Knee Patellofemoral Strain",
+            6,
+            "stairs, prolonged standing",
+            "[SAMPLE] Fictional flare-up entry for demo purposes (stiffness after climbing stairs).",
+        )
+        demo_ev = (
+            "[SAMPLE] Left Knee Patellofemoral Strain",
+            "5260",
+            20,
+            "increase",
+            1,
+            1,
+            0,
+            0,
+            0,
+            1,
+            "[SAMPLE] Fictional checklist item — demonstrates missing objective imaging flag.",
+        )
+
+        with self._tx() as conn:
+            non_demo_docs = conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+            non_demo_meta = conn.execute(
+                "SELECT COUNT(*) FROM claim_meta WHERE TRIM(COALESCE(value, '')) != ''"
+            ).fetchone()[0]
+            non_demo_audits = conn.execute("SELECT COUNT(*) FROM audits").fetchone()[0]
+            non_demo_conds = conn.execute(
+                "SELECT COUNT(*) FROM conditions WHERE id IS NOT ?", (_DEMO_CONDITION_ID,)
+            ).fetchone()[0]
+            non_demo_appts = conn.execute(
+                "SELECT COUNT(*) FROM appointments WHERE id IS NOT ?", (_DEMO_APPT_ID,)
+            ).fetchone()[0]
+            non_demo_syms = conn.execute(
+                "SELECT COUNT(*) FROM symptom_logs WHERE id IS NOT ?", (_DEMO_SYMPTOM_ID,)
+            ).fetchone()[0]
+            non_demo_ev = conn.execute(
+                "SELECT COUNT(*) FROM evidence_items WHERE id IS NOT ?", (_DEMO_EVIDENCE_ID,)
+            ).fetchone()[0]
+
+            existing_cond = conn.execute(
+                "SELECT name, dc_code, rating_pct, extremity, service_connected FROM conditions WHERE id = ?",
+                (_DEMO_CONDITION_ID,),
+            ).fetchone()
+            existing_appt = conn.execute(
+                """
+                SELECT title, clinic, care_type, status, requested_date, scheduled_at, phone, notes, created_at, updated_at
+                FROM appointments WHERE id = ?
+                """,
+                (_DEMO_APPT_ID,),
+            ).fetchone()
+            existing_sym = conn.execute(
+                "SELECT entry_date, condition_name, severity, impact_tags, notes, created_at FROM symptom_logs WHERE id = ?",
+                (_DEMO_SYMPTOM_ID,),
+            ).fetchone()
+            existing_ev = conn.execute(
+                """
+                SELECT condition_name, dc_code, target_pct, claim_type,
+                       has_in_service_hook, has_current_diagnosis, has_objective_test,
+                       needs_nexus, has_nexus, has_lay_statement, notes, created_at, updated_at
+                FROM evidence_items WHERE id = ?
+                """,
+                (_DEMO_EVIDENCE_ID,),
+            ).fetchone()
+
+            def _appt_matches(row: sqlite3.Row) -> bool:
+                try:
+                    seeded_day = date.fromisoformat(str(row["created_at"])[:10])
+                except ValueError:
+                    return False
+                return (
+                    (row["title"], row["clinic"], row["care_type"], row["status"], row["phone"], row["notes"]) == demo_appt
+                    and row["requested_date"] == (seeded_day - timedelta(days=10)).isoformat()
+                    and row["scheduled_at"] == (seeded_day + timedelta(days=7)).strftime("%Y-%m-%dT09:30")
+                    and row["updated_at"] == row["created_at"]
+                )
+
+            def _sym_matches(row: sqlite3.Row) -> bool:
+                try:
+                    seeded_day = date.fromisoformat(str(row["created_at"])[:10])
+                except ValueError:
+                    return False
+                return (
+                    (row["condition_name"], row["severity"], row["impact_tags"], row["notes"]) == demo_sym
+                    and row["entry_date"] == (seeded_day - timedelta(days=2)).isoformat()
+                )
+
+            def _ev_matches(row: sqlite3.Row) -> bool:
+                return tuple(row[:-2]) == demo_ev and row["updated_at"] == row["created_at"]
+
+            modified_demo = (
+                (existing_cond is not None and tuple(existing_cond) != demo_cond)
+                or (existing_appt is not None and not _appt_matches(existing_appt))
+                or (existing_sym is not None and not _sym_matches(existing_sym))
+                or (existing_ev is not None and not _ev_matches(existing_ev))
+            )
+
+            if (
+                non_demo_docs
+                or non_demo_meta
+                or non_demo_audits
+                or non_demo_conds
+                or non_demo_appts
+                or non_demo_syms
+                or non_demo_ev
+                or modified_demo
+            ):
+                raise DemoSeedConflictError(
+                    "Sample data can only be loaded into an empty vault (or one containing only unmodified sample records). "
+                    "Existing records and rating calculations were left untouched."
+                )
+
+            if existing_cond is None:
+                conn.execute(
+                    "INSERT INTO conditions (id, name, dc_code, rating_pct, extremity, service_connected, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (_DEMO_CONDITION_ID, *demo_cond, now),
+                )
+                created["conditions"] = 1
+
+            if existing_appt is None:
+                conn.execute(
+                    """
+                    INSERT INTO appointments (id, title, clinic, care_type, status, requested_date, scheduled_at, phone, notes, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        _DEMO_APPT_ID,
+                        demo_appt[0],
+                        demo_appt[1],
+                        demo_appt[2],
+                        demo_appt[3],
+                        (today - timedelta(days=10)).isoformat(),
+                        (today + timedelta(days=7)).strftime("%Y-%m-%dT09:30"),
+                        demo_appt[4],
+                        demo_appt[5],
+                        now,
+                        now,
+                    ),
+                )
+                created["appointments"] = 1
+
+            if existing_sym is None:
+                conn.execute(
+                    """
+                    INSERT INTO symptom_logs (id, entry_date, condition_name, severity, impact_tags, notes, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        _DEMO_SYMPTOM_ID,
+                        (today - timedelta(days=2)).isoformat(),
+                        *demo_sym,
+                        now,
+                    ),
+                )
+                created["symptom_logs"] = 1
+
+            if existing_ev is None:
+                conn.execute(
+                    """
+                    INSERT INTO evidence_items (
+                        id, condition_name, dc_code, target_pct, claim_type,
+                        has_in_service_hook, has_current_diagnosis, has_objective_test,
+                        needs_nexus, has_nexus, has_lay_statement, notes, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (_DEMO_EVIDENCE_ID, *demo_ev, now, now),
+                )
+                created["evidence_items"] = 1
+
+        created_count = sum(created.values())
+        return {
+            "seeded": True,
+            "already_seeded": created_count == 0,
+            "created": created,
+            "created_count": created_count,
+        }

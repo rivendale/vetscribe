@@ -485,6 +485,31 @@ textarea {
   display: none !important;
 }
 
+.demo-banner {
+  background: var(--ok-bg);
+  border-bottom: 1px solid #6ee7b7;
+  color: var(--ok);
+  padding: 8px 22px;
+  font-size: 13px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.demo-banner.warn {
+  background: var(--warn-bg);
+  border-bottom-color: #fcd34d;
+  color: var(--warn);
+}
+
+.demo-banner.error {
+  background: var(--bad-bg);
+  border-bottom-color: #fca5a5;
+  color: var(--bad);
+}
+
 .meta-grid {
   display: grid;
   grid-template-columns: 180px 1fr 1fr auto;

@@ -19,6 +19,7 @@
       <div class="status-pills" id="statusBar" aria-live="polite">
         <span class="pill" id="llmPill">Checking local LLM…</span>
         <span class="pill" id="ocrPill">Checking OCR…</span>
+        <button type="button" class="btn btn-secondary btn-sm" id="loadSampleBtn">Load Sample Data</button>
         <button type="button" class="btn btn-secondary btn-sm" id="toggleSettingsBtn">Local LLM Setup</button>
       </div>
     </header>
@@ -58,6 +59,8 @@
       <button type="button" role="tab" class="tab" data-tab="audit" aria-selected="false">4. 38 CFR Audit &amp; VSO Packet</button>
       <button type="button" role="tab" class="tab" data-tab="planner" aria-selected="false">5. Claim &amp; Appointments</button>
     </nav>
+
+    <div id="demoStatusBanner" class="demo-banner hidden" role="status" aria-live="polite"></div>
 
     <main class="main-wrap">
       <!-- TAB 1: VAULT & SCAN -->

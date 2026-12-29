@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vetscribe"
-version = "0.1.0"
+version = "0.1.1"
 description = "100% local, privacy-first handwriting-to-searchable-PDF & 38 CFR Part 4 evidence mapper for veterans."
 readme = "README.md"
 license = { text = "MIT" }
