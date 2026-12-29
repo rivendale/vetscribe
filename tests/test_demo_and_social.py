@@ -158,6 +158,45 @@ def test_demo_seed_refuses_claim_meta_and_modified_demo_record(tmp_path: Path) -
     assert client_edit.get("/api/conditions").json()["conditions"] == []
     assert client_edit.get("/api/planner/summary").json()["appointments"][0]["title"] == "Personal appointment"
 
+    # 3) Date-only edits (requested_date, scheduled_at, entry_date) also refuse reseeding (409)
+    for field, value in (
+        ("requested_date", "2020-01-01"),
+        ("scheduled_at", "2030-02-01T11:30"),
+        ("entry_date", "2020-01-01"),
+    ):
+        app_dt = create_app(vault_dir=tmp_path / f"dt_{field}", llm_url="http://127.0.0.1:1")
+        client_dt = TestClient(app_dt, base_url="http://127.0.0.1")
+        assert client_dt.post("/api/demo/seed").status_code == 200
+        cond_dt = client_dt.get("/api/conditions").json()["conditions"][0]
+        assert client_dt.delete(f"/api/conditions/{cond_dt['id']}").status_code == 200
+        if field == "entry_date":
+            import sqlite3
+            with sqlite3.connect(tmp_path / f"dt_{field}" / "db" / "vetscribe.sqlite3") as conn:
+                conn.execute("UPDATE symptom_logs SET entry_date = ?", (value,))
+                conn.commit()
+        else:
+            appt_dt = client_dt.get("/api/planner/summary").json()["appointments"][0]
+            assert client_dt.patch(f"/api/planner/appointments/{appt_dt['id']}", json={field: value}).status_code == 200
+        assert client_dt.post("/api/demo/seed").status_code == 409
+        assert client_dt.get("/api/conditions").json()["conditions"] == []
+
+    # 4) Unmodified rows seeded on a prior UTC calendar day still reseed idempotently (200)
+    app_prev = create_app(vault_dir=tmp_path / "prev_day", llm_url="http://127.0.0.1:1")
+    client_prev = TestClient(app_prev, base_url="http://127.0.0.1")
+    assert client_prev.post("/api/demo/seed").status_code == 200
+    import sqlite3
+    with sqlite3.connect(tmp_path / "prev_day" / "db" / "vetscribe.sqlite3") as conn:
+        conn.execute(
+            "UPDATE appointments SET created_at = '2026-12-01T12:00:00+00:00', updated_at = '2026-12-01T12:00:00+00:00', requested_date = '2026-11-21', scheduled_at = '2026-12-08T09:30'"
+        )
+        conn.execute(
+            "UPDATE symptom_logs SET created_at = '2026-12-01T12:00:00+00:00', entry_date = '2026-11-29'"
+        )
+        conn.commit()
+    res_prev = client_prev.post("/api/demo/seed")
+    assert res_prev.status_code == 200
+    assert res_prev.json()["already_seeded"] is True
+
 
 def test_social_preview_png_dimensions_format_and_version() -> None:
     import vetscribe

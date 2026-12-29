@@ -884,7 +884,7 @@ class VaultStore:
         or modified sample row exists in the vault. Uses strictly deterministic IDs (no prefix matching).
         """
         now = _utc_now()
-        today = date.today()
+        today = datetime.fromisoformat(now).date()
         created = {
             "conditions": 0,
             "appointments": 0,
@@ -951,28 +951,56 @@ class VaultStore:
                 (_DEMO_CONDITION_ID,),
             ).fetchone()
             existing_appt = conn.execute(
-                "SELECT title, clinic, care_type, status, phone, notes FROM appointments WHERE id = ?",
+                """
+                SELECT title, clinic, care_type, status, requested_date, scheduled_at, phone, notes, created_at, updated_at
+                FROM appointments WHERE id = ?
+                """,
                 (_DEMO_APPT_ID,),
             ).fetchone()
             existing_sym = conn.execute(
-                "SELECT condition_name, severity, impact_tags, notes FROM symptom_logs WHERE id = ?",
+                "SELECT entry_date, condition_name, severity, impact_tags, notes, created_at FROM symptom_logs WHERE id = ?",
                 (_DEMO_SYMPTOM_ID,),
             ).fetchone()
             existing_ev = conn.execute(
                 """
                 SELECT condition_name, dc_code, target_pct, claim_type,
                        has_in_service_hook, has_current_diagnosis, has_objective_test,
-                       needs_nexus, has_nexus, has_lay_statement, notes
+                       needs_nexus, has_nexus, has_lay_statement, notes, created_at, updated_at
                 FROM evidence_items WHERE id = ?
                 """,
                 (_DEMO_EVIDENCE_ID,),
             ).fetchone()
 
+            def _appt_matches(row: sqlite3.Row) -> bool:
+                try:
+                    seeded_day = date.fromisoformat(str(row["created_at"])[:10])
+                except ValueError:
+                    return False
+                return (
+                    (row["title"], row["clinic"], row["care_type"], row["status"], row["phone"], row["notes"]) == demo_appt
+                    and row["requested_date"] == (seeded_day - timedelta(days=10)).isoformat()
+                    and row["scheduled_at"] == (seeded_day + timedelta(days=7)).strftime("%Y-%m-%dT09:30")
+                    and row["updated_at"] == row["created_at"]
+                )
+
+            def _sym_matches(row: sqlite3.Row) -> bool:
+                try:
+                    seeded_day = date.fromisoformat(str(row["created_at"])[:10])
+                except ValueError:
+                    return False
+                return (
+                    (row["condition_name"], row["severity"], row["impact_tags"], row["notes"]) == demo_sym
+                    and row["entry_date"] == (seeded_day - timedelta(days=2)).isoformat()
+                )
+
+            def _ev_matches(row: sqlite3.Row) -> bool:
+                return tuple(row[:-2]) == demo_ev and row["updated_at"] == row["created_at"]
+
             modified_demo = (
                 (existing_cond is not None and tuple(existing_cond) != demo_cond)
-                or (existing_appt is not None and tuple(existing_appt) != demo_appt)
-                or (existing_sym is not None and tuple(existing_sym) != demo_sym)
-                or (existing_ev is not None and tuple(existing_ev) != demo_ev)
+                or (existing_appt is not None and not _appt_matches(existing_appt))
+                or (existing_sym is not None and not _sym_matches(existing_sym))
+                or (existing_ev is not None and not _ev_matches(existing_ev))
             )
 
             if (
