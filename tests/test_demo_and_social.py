@@ -132,6 +132,33 @@ def test_demo_seed_refuses_populated_vault_without_mutation(tmp_path: Path) -> N
     assert summary["evidence_items"] == []
 
 
+def test_demo_seed_refuses_claim_meta_and_modified_demo_record(tmp_path: Path) -> None:
+    # 1) Nonempty claim_meta triggers 409 without inserting sample rows
+    app_meta = create_app(vault_dir=tmp_path / "meta_vault", llm_url="http://127.0.0.1:1")
+    client_meta = TestClient(app_meta, base_url="http://127.0.0.1")
+    assert client_meta.put("/api/planner/meta", json={"preferred_clinic": "Fixture Clinic"}).status_code == 200
+    r_meta = client_meta.post("/api/demo/seed")
+    assert r_meta.status_code == 409
+    assert client_meta.get("/api/conditions").json()["conditions"] == []
+    assert client_meta.get("/api/planner/summary").json()["appointments"] == []
+
+    # 2) User edits a seeded appointment into a personal note, deletes sample condition -> reseed must refuse (409)
+    app_edit = create_app(vault_dir=tmp_path / "edit_vault", llm_url="http://127.0.0.1:1")
+    client_edit = TestClient(app_edit, base_url="http://127.0.0.1")
+    assert client_edit.post("/api/demo/seed").status_code == 200
+    appt = client_edit.get("/api/planner/summary").json()["appointments"][0]
+    cond = client_edit.get("/api/conditions").json()["conditions"][0]
+    assert client_edit.patch(
+        f"/api/planner/appointments/{appt['id']}",
+        json={"title": "Personal appointment", "clinic": "Fixture Clinic", "notes": ""},
+    ).status_code == 200
+    assert client_edit.delete(f"/api/conditions/{cond['id']}").status_code == 200
+    r_edit = client_edit.post("/api/demo/seed")
+    assert r_edit.status_code == 409
+    assert client_edit.get("/api/conditions").json()["conditions"] == []
+    assert client_edit.get("/api/planner/summary").json()["appointments"][0]["title"] == "Personal appointment"
+
+
 def test_social_preview_png_dimensions_format_and_version() -> None:
     import vetscribe
 

@@ -17,6 +17,7 @@ from vetscribe.security import ensure_vault, safe_vault_path
 
 _UNCERTAIN_RE = re.compile(r"\[(?:UNCERTAIN|ILLEGIBLE)(?::[^\]]*)?\]", re.IGNORECASE)
 
+
 class DemoSeedConflictError(ValueError):
     """Raised when demo seeding is attempted against a populated vault."""
 
@@ -877,11 +878,10 @@ class VaultStore:
             return deleted
 
     def seed_demo_data(self) -> dict[str, Any]:
-        """Idempotently insert strictly synthetic [SAMPLE] demo records into an empty (or sample-only) vault.
+        """Idempotently insert strictly synthetic [SAMPLE] demo records into an empty (or unmodified sample-only) vault.
 
-        Refuses with DemoSeedConflictError when any non-sample record exists in the vault so
-        a veteran's real combined rating, bilateral factor, audits, and visit exports are never affected.
-        Uses strictly deterministic IDs (never user-controlled LIKE prefix matching).
+        Refuses with DemoSeedConflictError (-> HTTP 409) when any non-sample record, nonempty claim_meta,
+        or modified sample row exists in the vault. Uses strictly deterministic IDs (no prefix matching).
         """
         now = _utc_now()
         today = date.today()
@@ -892,42 +892,112 @@ class VaultStore:
             "evidence_items": 0,
         }
 
+        demo_cond = (
+            "[SAMPLE] Left Knee Patellofemoral Strain",
+            "5260",
+            10,
+            "lower_left",
+            1,
+        )
+        demo_appt = (
+            "[SAMPLE] Primary Care Follow-Up",
+            "[SAMPLE] Example VA Outpatient Clinic",
+            "primary",
+            "scheduled",
+            "555-0100",
+            "[SAMPLE] Fictional demo appointment — review symptom diary and range-of-motion notes.",
+        )
+        demo_sym = (
+            "[SAMPLE] Left Knee Patellofemoral Strain",
+            6,
+            "stairs, prolonged standing",
+            "[SAMPLE] Fictional flare-up entry for demo purposes (stiffness after climbing stairs).",
+        )
+        demo_ev = (
+            "[SAMPLE] Left Knee Patellofemoral Strain",
+            "5260",
+            20,
+            "increase",
+            1,
+            1,
+            0,
+            0,
+            0,
+            1,
+            "[SAMPLE] Fictional checklist item — demonstrates missing objective imaging flag.",
+        )
+
         with self._tx() as conn:
             non_demo_docs = conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+            non_demo_meta = conn.execute(
+                "SELECT COUNT(*) FROM claim_meta WHERE TRIM(COALESCE(value, '')) != ''"
+            ).fetchone()[0]
+            non_demo_audits = conn.execute("SELECT COUNT(*) FROM audits").fetchone()[0]
             non_demo_conds = conn.execute(
-                "SELECT COUNT(*) FROM conditions WHERE id != ?", (_DEMO_CONDITION_ID,)
+                "SELECT COUNT(*) FROM conditions WHERE id IS NOT ?", (_DEMO_CONDITION_ID,)
             ).fetchone()[0]
             non_demo_appts = conn.execute(
-                "SELECT COUNT(*) FROM appointments WHERE id != ?", (_DEMO_APPT_ID,)
+                "SELECT COUNT(*) FROM appointments WHERE id IS NOT ?", (_DEMO_APPT_ID,)
             ).fetchone()[0]
             non_demo_syms = conn.execute(
-                "SELECT COUNT(*) FROM symptom_logs WHERE id != ?", (_DEMO_SYMPTOM_ID,)
+                "SELECT COUNT(*) FROM symptom_logs WHERE id IS NOT ?", (_DEMO_SYMPTOM_ID,)
             ).fetchone()[0]
             non_demo_ev = conn.execute(
-                "SELECT COUNT(*) FROM evidence_items WHERE id != ?", (_DEMO_EVIDENCE_ID,)
+                "SELECT COUNT(*) FROM evidence_items WHERE id IS NOT ?", (_DEMO_EVIDENCE_ID,)
             ).fetchone()[0]
-            if non_demo_docs or non_demo_conds or non_demo_appts or non_demo_syms or non_demo_ev:
+
+            existing_cond = conn.execute(
+                "SELECT name, dc_code, rating_pct, extremity, service_connected FROM conditions WHERE id = ?",
+                (_DEMO_CONDITION_ID,),
+            ).fetchone()
+            existing_appt = conn.execute(
+                "SELECT title, clinic, care_type, status, phone, notes FROM appointments WHERE id = ?",
+                (_DEMO_APPT_ID,),
+            ).fetchone()
+            existing_sym = conn.execute(
+                "SELECT condition_name, severity, impact_tags, notes FROM symptom_logs WHERE id = ?",
+                (_DEMO_SYMPTOM_ID,),
+            ).fetchone()
+            existing_ev = conn.execute(
+                """
+                SELECT condition_name, dc_code, target_pct, claim_type,
+                       has_in_service_hook, has_current_diagnosis, has_objective_test,
+                       needs_nexus, has_nexus, has_lay_statement, notes
+                FROM evidence_items WHERE id = ?
+                """,
+                (_DEMO_EVIDENCE_ID,),
+            ).fetchone()
+
+            modified_demo = (
+                (existing_cond is not None and tuple(existing_cond) != demo_cond)
+                or (existing_appt is not None and tuple(existing_appt) != demo_appt)
+                or (existing_sym is not None and tuple(existing_sym) != demo_sym)
+                or (existing_ev is not None and tuple(existing_ev) != demo_ev)
+            )
+
+            if (
+                non_demo_docs
+                or non_demo_meta
+                or non_demo_audits
+                or non_demo_conds
+                or non_demo_appts
+                or non_demo_syms
+                or non_demo_ev
+                or modified_demo
+            ):
                 raise DemoSeedConflictError(
-                    "Sample data can only be loaded into an empty vault (or one containing only sample records). "
+                    "Sample data can only be loaded into an empty vault (or one containing only unmodified sample records). "
                     "Existing records and rating calculations were left untouched."
                 )
 
-            if conn.execute("SELECT 1 FROM conditions WHERE id = ?", (_DEMO_CONDITION_ID,)).fetchone() is None:
+            if existing_cond is None:
                 conn.execute(
                     "INSERT INTO conditions (id, name, dc_code, rating_pct, extremity, service_connected, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        _DEMO_CONDITION_ID,
-                        "[SAMPLE] Left Knee Patellofemoral Strain",
-                        "5260",
-                        10,
-                        "lower_left",
-                        1,
-                        now,
-                    ),
+                    (_DEMO_CONDITION_ID, *demo_cond, now),
                 )
                 created["conditions"] = 1
 
-            if conn.execute("SELECT 1 FROM appointments WHERE id = ?", (_DEMO_APPT_ID,)).fetchone() is None:
+            if existing_appt is None:
                 conn.execute(
                     """
                     INSERT INTO appointments (id, title, clinic, care_type, status, requested_date, scheduled_at, phone, notes, created_at, updated_at)
@@ -935,21 +1005,21 @@ class VaultStore:
                     """,
                     (
                         _DEMO_APPT_ID,
-                        "[SAMPLE] Primary Care Follow-Up",
-                        "[SAMPLE] Example VA Outpatient Clinic",
-                        "primary",
-                        "scheduled",
+                        demo_appt[0],
+                        demo_appt[1],
+                        demo_appt[2],
+                        demo_appt[3],
                         (today - timedelta(days=10)).isoformat(),
                         (today + timedelta(days=7)).strftime("%Y-%m-%dT09:30"),
-                        "555-0100",
-                        "[SAMPLE] Fictional demo appointment — review symptom diary and range-of-motion notes.",
+                        demo_appt[4],
+                        demo_appt[5],
                         now,
                         now,
                     ),
                 )
                 created["appointments"] = 1
 
-            if conn.execute("SELECT 1 FROM symptom_logs WHERE id = ?", (_DEMO_SYMPTOM_ID,)).fetchone() is None:
+            if existing_sym is None:
                 conn.execute(
                     """
                     INSERT INTO symptom_logs (id, entry_date, condition_name, severity, impact_tags, notes, created_at)
@@ -958,16 +1028,13 @@ class VaultStore:
                     (
                         _DEMO_SYMPTOM_ID,
                         (today - timedelta(days=2)).isoformat(),
-                        "[SAMPLE] Left Knee Patellofemoral Strain",
-                        6,
-                        "stairs, prolonged standing",
-                        "[SAMPLE] Fictional flare-up entry for demo purposes (stiffness after climbing stairs).",
+                        *demo_sym,
                         now,
                     ),
                 )
                 created["symptom_logs"] = 1
 
-            if conn.execute("SELECT 1 FROM evidence_items WHERE id = ?", (_DEMO_EVIDENCE_ID,)).fetchone() is None:
+            if existing_ev is None:
                 conn.execute(
                     """
                     INSERT INTO evidence_items (
@@ -976,22 +1043,7 @@ class VaultStore:
                         needs_nexus, has_nexus, has_lay_statement, notes, created_at, updated_at
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (
-                        _DEMO_EVIDENCE_ID,
-                        "[SAMPLE] Left Knee Patellofemoral Strain",
-                        "5260",
-                        20,
-                        "increase",
-                        1,
-                        1,
-                        0,
-                        0,
-                        0,
-                        1,
-                        "[SAMPLE] Fictional checklist item — demonstrates missing objective imaging flag.",
-                        now,
-                        now,
-                    ),
+                    (_DEMO_EVIDENCE_ID, *demo_ev, now, now),
                 )
                 created["evidence_items"] = 1
 
